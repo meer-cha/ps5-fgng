@@ -72,28 +72,32 @@ static inline __attribute__((always_inline)) void load(struct ng_shared *s)
         return;
     }
     s->region = (uint64_t)(uintptr_t)at; /* from here on the stop gives it back, also after a failed read */
+    volatile uint8_t *dst = (volatile uint8_t *)at; /* volatile: the loops below must stay loops, not calls */
+    uint64_t done = 0, sum = 0;
     const int fd = ((open_fn)s->fn_open)(s->image_path, 0);
-    if (fd < 0) {
+    if (fd >= 0) {
+        while (done < s->image_bytes) {
+            const int64_t n = ((read_fn)s->fn_read)(fd, (void *)(uintptr_t)(dst + done), s->image_bytes - done);
+            if (n <= 0)
+                break;
+            done += (uint64_t)n;
+        }
+        ((close_fn)s->fn_close)(fd);
+        if (done != s->image_bytes) {
+            fail(s, NG_FAIL_READ, (int64_t)done);
+            return;
+        }
+        sum = 1469598103934665603ull;
+        for (uint64_t i = 0; i < done; i++)
+            sum = (sum ^ dst[i]) * 1099511628211ull;
+    } else if (!s->stay) {
         fail(s, NG_FAIL_OPEN, fd);
         return;
     }
-    volatile uint8_t *dst = (volatile uint8_t *)at; /* volatile: the loops below must stay loops, not calls */
-    uint64_t done = 0;
-    while (done < s->image_bytes) {
-        const int64_t n = ((read_fn)s->fn_read)(fd, (void *)(uintptr_t)(dst + done), s->image_bytes - done);
-        if (n <= 0)
-            break;
-        done += (uint64_t)n;
-    }
-    ((close_fn)s->fn_close)(fd);
-    if (done != s->image_bytes) {
-        fail(s, NG_FAIL_READ, (int64_t)done);
-        return;
-    }
-    uint64_t sum = 1469598103934665603ull;
-    for (uint64_t i = 0; i < done; i++)
-        sum = (sum ^ dst[i]) * 1099511628211ull;
-    for (uint64_t i = done; i < s->region_bytes; i++) /* the core's zeroed data */
+    /* the core's zeroed data (or the whole region when /data is outside the game's sandbox, faulting every page in
+     * for the loader to write core.img directly before mprotect + go) */
+#pragma clang loop unroll(disable)
+    for (uint64_t i = done; i < s->region_bytes; i++)
         dst[i] = 0;
     s->image_sum = sum;
     s->state = NG_ST_LOADED;

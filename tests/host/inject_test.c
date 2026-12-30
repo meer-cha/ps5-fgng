@@ -1222,6 +1222,14 @@ static int frame(struct session *t, const char *core_path)
     const uint64_t r = t->stub((uint64_t)(uintptr_t)&t->dcb, 2, 3, 4, 5, 6);
     EXPECT(game_flips == before + 1 && r == game_flips); /* the game's flip always runs, its result comes back */
     if (s->state == NG_ST_LOADED && !s->go) { /* the loader */
+        if (s->stay && s->image_sum == 0) {
+            size_t core_n = 0;
+            uint8_t *core = read_file(core_path, &core_n);
+            EXPECT(core_n == s->image_bytes && core_n <= s->region_bytes);
+            memcpy((void *)(uintptr_t)s->region, core, core_n);
+            free(core);
+            s->image_sum = file_sum(core_path);
+        }
         EXPECT(s->image_sum == file_sum(core_path));
         EXPECT(mprotect((void *)(uintptr_t)s->region, s->region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
         s->go = 1;
@@ -2264,6 +2272,23 @@ int main(int argc, char **argv)
     t.s->stop = 1; /* the core's memory was taken before the file was opened: it goes back */
     frame(&t, argv[2]);
     EXPECT(t.s->state == NG_ST_STOPPED && t.s->released == 1 && unmap_calls == 1 && release_calls == 1);
+
+    /* 6b. a missing image file when stay=1 (sandboxed game without /data): stub zeroes region with image_sum=0,
+     * loader copies core.img directly into s->region before mprotect + go */
+    gpu_mode = GPU_RIGHT, gpu_dispatches = 0;
+    start(&t, argv[1], argv[2]);
+    t.s->stay = 1;
+    snprintf(t.s->image_path, sizeof t.s->image_path, "/nonexistent/core.img");
+    t.dcb = (struct cb_head){ t.dcb_words, t.dcb_words + 4096, t.dcb_words, t.dcb_words + 4096 };
+    t.stub((uint64_t)(uintptr_t)&t.dcb, 2, 3, 4, 5, 6);
+    EXPECT(t.s->state == NG_ST_LOADED && t.s->fail == 0 && t.s->image_sum == 0 && t.s->region != 0 && !t.s->go);
+    for (int i = 0; i < 1000; i++)
+        frame(&t, argv[2]);
+    EXPECT(t.s->state == NG_ST_RUNNING && t.s->fail == 0 && t.s->probe_runs == 100 && t.s->probe_pass == 100);
+    t.s->stop = 1;
+    for (int i = 0; i < 3; i++)
+        frame(&t, argv[2]);
+    EXPECT(t.s->state == NG_ST_STOPPED && t.s->released == 3 && unmap_calls == 2 && release_calls == 2);
 
     /* 7. a loader that never answers: the stub gives up after a while */
     start(&t, argv[1], argv[2]);

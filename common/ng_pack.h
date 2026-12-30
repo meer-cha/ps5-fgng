@@ -32,6 +32,12 @@
 #define NGP_SHADERS_MAX 128u
 #define NGP_PASSES_MAX 8192u
 
+/* loader/core handoff constants for /data/ps5-fg-ng/lsfg4.ngp (checked against core/core.h in core/pack.c) */
+#define NG_PACK_PATH      "/data/ps5-fg-ng/lsfg4.ngp"
+#define NG_PACK_FILE_OFF  0x200000u
+#define NG_PACK_FILE_MAX  0x0a0000u
+#define NG_PACK_GPU_BYTES 0x400000u
+
 enum ngp_format { NGP_RGBA8, NGP_R8, NGP_RGBA16F, NGP_RG16F, NGP_R16F, NGP_FORMATS };
 
 enum ngp_role {

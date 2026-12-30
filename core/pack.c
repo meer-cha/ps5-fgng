@@ -82,6 +82,8 @@ struct grow_cb {
 _Static_assert(OFF_PACK_FILE % 16u == 0 && OFF_PACK % 0x100u == 0 && OFF_PACK_FILE >= GPU_BYTES_WANT &&
                OFF_PACK_FILE < OFF_PACK && OFF_PACK < PACK_END && PACK_END <= GPU_BYTES_PACK,
                "the pack's places lie in the upper half of the larger GPU block");
+_Static_assert(OFF_PACK_FILE == NG_PACK_FILE_OFF && PACK_FILE_MAX == NG_PACK_FILE_MAX && GPU_BYTES_PACK == NG_PACK_GPU_BYTES,
+               "loader/core pack handoff constants match core/core.h");
 _Static_assert(FRAME_RING >= 2 && FRAME_RING <= NG_GRAPH_RING_MAX, "the graph's ring is NG's frame ring");
 _Static_assert(ZERO_STEP % 64u == 0 && GPU_ALIGN % 64u == 0, "the work memory is cleared in whole cache lines");
 
@@ -127,16 +129,25 @@ static int stopped_for_room(void)
     return state == NG_PACK_UNFIT && state_why == NG_PACK_CMD_ROOM;
 }
 
-/* core/entry.c, before NG's GPU block is asked: 1 = the pack's file can be opened */
+/* core/entry.c, before NG's GPU block is asked: 1 = the pack's file can be opened, or the loader found it on disk and
+ * will copy it into gpu + OFF_PACK_FILE once the larger block is mapped */
 int pack_file_there(void)
 {
+    struct ng_pack_report *const r = rep(); /* links pace->report early so loader can reach loader_bytes/loader_done */
     there = 0;
+    g->pack_need = 0;
+    r->by_loader = 0;
     if (g->fn_open && g->fn_read && g->fn_close) {
         const int fd = ((open_fn)g->fn_open)(PACK_PATH, 0);
         if (fd >= 0) {
             ((close_fn)g->fn_close)(fd);
             there = 1;
+            return 1;
         }
+    }
+    if (g->pack_at_start) {
+        there = 1;
+        g->pack_need = 1;
     }
     return there;
 }
@@ -225,8 +236,35 @@ static int start(uint32_t count)
         say(NG_PACK_UNFIT, there ? NG_PACK_GPU_BLOCK : NG_PACK_NO_FILE, (int32_t)(g->gpu_bytes >> 16));
         return 0;
     }
-    if (file_why < 0)
-        file_why = file_take();
+    if (file_why < 0) {
+        if (g->pack_need) {
+            const uint32_t done = r->loader_done;
+            if (done == 0)
+                return 0; /* loader is still writing lsfg4.ngp into gpu + OFF_PACK_FILE */
+            if (done != 1) {
+                file_why = NG_PACK_READ;
+            } else {
+                const uint32_t got = r->loader_bytes;
+                if (got > PACK_FILE_MAX) {
+                    file_why = NG_PACK_TOO_LARGE;
+                } else if (got < sizeof(struct ngp_header)) {
+                    file_why = NG_PACK_READ;
+                } else {
+                    file_bytes = got;
+                    const int rc = ng_graph_check(gpu + OFF_PACK_FILE, got);
+                    if (rc != 0) {
+                        file_detail = rc;
+                        file_why = NG_PACK_BAD;
+                    } else {
+                        r->by_loader = 1;
+                        file_why = 0;
+                    }
+                }
+            }
+        } else {
+            file_why = file_take();
+        }
+    }
     r->file_bytes = file_bytes;
     if (file_why != 0) {
         say(NG_PACK_UNFIT, (uint32_t)file_why, file_detail);

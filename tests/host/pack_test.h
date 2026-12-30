@@ -245,6 +245,7 @@ struct pk_run {
     int dip_every;       /* and after the first dip one such frame every this many (0: none) */
     int run_frames;      /* frames after the naming (0: 700) */
     int hold_at;         /* the frame after the naming from which the GPU is held for ten frames (0: never) */
+    int loader_copy;     /* 1: game cannot open lsfg4.ngp; loader copies r->file into gpu_base + NG_PACK_FILE_OFF */
     /* seen */
     int frames, steady, warm, none, wrong, mixes, warps, held, texts;
     int total, bad, hazards;
@@ -311,7 +312,7 @@ static void pack_session(struct session *t, const char *stub_path, const char *c
     }
     gpu_mode = GPU_RIGHT, tile_fault = 0, refuse_extra = 0;
     flip_rate = 1, rate_calls = vblank_waits = queue_now = 0;
-    pack_file = r->file;
+    pack_file = r->loader_copy ? NULL : r->file;
     pack_gpu_at = 0, map_outside_window = 0;
     nop_extra = r->nop_extra, nop_over = 0, nop_held = r->grow == 1 && !r->grow_arg_off ? r->cb_held : 0;
     pk_skip = r->repeat > 1 ? 4 * ((int)r->repeat - 1) : 0;
@@ -320,6 +321,8 @@ static void pack_session(struct session *t, const char *stub_path, const char *c
     pk_shared = t->s;
     t->s->launch_at = (uint64_t)(uintptr_t)&l;
     t->s->stay = 1;
+    if (r->loader_copy && r->file)
+        t->s->pack_at_start = 1;
     /* the pacer's block as the loader leaves it (its magic), with no function for a pacer: the core's report is found
      * through it (core/pace.c linked) */
     ((struct ng_pace *)((uint8_t *)t->s + NG_PACE_OFFSET))->magic = NG_PACE_MAGIC;
@@ -342,7 +345,7 @@ static void pack_session(struct session *t, const char *stub_path, const char *c
     fsr3_bad = 0, fsr3_resolves = 0, text_in_inputs = 0, f3_start_seen = f3_start_masks_seen = 0;
     pk_n = pk_total = pk_bad = pk_hazards = pk_unflushed = pk_wrote_n = 0;
     pk_work_lo = pk_work_hi = 0;
-    int apply_from = -1, known = 0, state = 0, expect_first = 1, switches = 0, shown_wrong = 0;
+    int apply_from = -1, known = 0, state = 0, expect_first = 1, switches = 0, shown_wrong = 0, pack_pushed = 0;
     int text_before = 0; /* the frame before drew NG's text into the game's frame: the older one is its copy from before */
     uint64_t at[4] = { 0 }; /* A, B, C, E, as the passes named them */
     uint32_t starts = 0;
@@ -410,6 +413,20 @@ static void pack_session(struct session *t, const char *stub_path, const char *c
         if (t->s->state == NG_ST_LOADED && !t->s->go) {
             mprotect((void *)(uintptr_t)t->s->region, t->s->region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC);
             t->s->go = 1;
+        }
+        if (r->loader_copy && !pack_pushed && t->s->state == NG_ST_RUNNING && t->s->pack_need == 1 && t->s->gpu_base &&
+            t->s->gpu_bytes >= NG_PACK_GPU_BYTES) {
+            struct ng_pace_report *const pr = (struct ng_pace_report *)(uintptr_t)pace_rep(t->s);
+            if (pr) {
+                size_t pn = 0;
+                uint8_t *pb = read_file(r->file, &pn);
+                EXPECT(pb && pn >= sizeof(struct ngp_header) && pn <= NG_PACK_FILE_MAX);
+                memcpy((void *)(uintptr_t)(t->s->gpu_base + NG_PACK_FILE_OFF), pb, pn);
+                free(pb);
+                pr->pack.loader_bytes = (uint32_t)pn;
+                pr->pack.loader_done = 1;
+                pack_pushed = 1;
+            }
         }
         pack_gpu_at = t->s->gpu_base;
         if (pack_gpu_at)
@@ -845,4 +862,14 @@ static void pack_tests(struct session *t, const char *stub_path, const char *cor
     EXPECT(fsr3_session(t, stub_path, core_path, 3840, 2160, 6, 1, ~0ull, &motion_runs) > 800 && motion_runs == 0);
     EXPECT(pk_total == 0 && t->s->gpu_bytes == 0x400000 && t->s->gpu_alloc_step == 16);
     pack_file = NULL;
+
+    /* l. sandboxed game cannot open /data/ps5-fg-ng/lsfg4.ngp: loader sets pack_at_start=1, core allocates 4 MiB GPU
+     * block and sets pack_need=1, loader writes lsfg4.ngp into gpu_base + NG_PACK_FILE_OFF and sets loader_done=1 */
+    r = (struct pk_run){ .mode = 0, .file = good, .generator = 0, .loader_copy = 1 };
+    pack_session(t, stub_path, core_path, &r);
+    EXPECT(r.wrong == 0 && r.bad == 0 && r.hazards == 0 && r.steady > 600 && r.rep.state == NG_PACK_ON &&
+           r.rep.by_loader == 1 && r.rep.there == 1 && r.gpu_bytes == NG_PACK_GPU_BYTES && r.fail == 0 &&
+           r.allocs == r.releases && r.maps == r.unmaps);
+    if (fails || verbose)
+        pk_print("loader copy-in fallback (sandboxed lsfg4.ngp)", &r);
 }

@@ -287,6 +287,11 @@ struct ng_shared {
      *    frame is a known rate). vblank_measured and vblank_wait are the last one's. 0 = not measured yet. Here: in
      *    three of the four bytes vblank_forced (0 or 1) had, as the block has none to spare before struct ng_webqr */
     volatile uint8_t vblank_measures;
+    /* LSFG 4 pack loader fallback (in the two padding bytes before fn_resolution_status: zero size change to
+     * struct ng_shared): pack_at_start = loader saw /data/ps5-fg-ng/lsfg4.ngp on disk; pack_need = game could not
+     * open it and wants loader copy-in into gpu_base + NG_PACK_FILE_OFF (handshake completes in ng_pack_report) */
+    volatile uint8_t pack_at_start;
+    volatile uint8_t pack_need;
     /* L  sceVideoOutGetResolutionStatus, looked up only with the switch output_read at 1 when the core goes in; 0 = not
      *    looked up, or not found. C  its answers (core/show.c output_look): [0] at the display measure, [1] the last; the system's code, the refresh id (3 = 59.94 Hz, 13 =
      *    119.88 Hz, as ps5-opengl reads them), the full size; reads made and reads whose refresh id differed from the one

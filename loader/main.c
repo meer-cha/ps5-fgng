@@ -56,7 +56,7 @@ uint64_t sceKernelGetTscFrequency(void);
 #define NG_SCREEN_MEASURE_WAIT_MS 120000 /* the longest a notification waits for the display measure once the waits after
                                           * the launch are over (screen_wait_end) */
 #define NG_MVFG_DIR "/data/ps5-fg" /* ps5-mvfg's folder: its lock files are read (loader/life.c), nothing else */
-#define NG_VERSION  "1.0.0-lsfg4"
+#define NG_VERSION  "1.0.1-lsfg4-restfix"
 #define NG_LAUNCH_WAIT_S 600u
 
 #ifdef NG_DEBUG_BUILD
@@ -690,11 +690,12 @@ static int write_status(const char *state, int code)
         const struct ng_pack_report *const k = &r.pace_report.pack;
         n += snprintf(text + n, sizeof text - (size_t)n,
                       "lsfg4=state %u (%s) why %u (%s) detail %d file_at_start %u pack %ux%u file %u fixed %u memory %llu "
-                      "passes %u generated %u first %u restarts %u no_room %u words %u room %u starts %u need %u room_low %u grown %u chunk %u retries %u\n",
+                      "passes %u generated %u first %u restarts %u no_room %u words %u room %u starts %u need %u room_low %u grown %u chunk %u retries %u read by %s\n",
                       k->state, k->state < 7 ? state[k->state] : "?", k->why, k->why < 13 ? why[k->why] : "?", k->detail,
                       k->there, k->frame_w, k->frame_h, k->file_bytes, k->fixed_bytes,
                       (unsigned long long)k->images_bytes, k->passes, k->generated, k->first, k->restarts, k->no_room,
-                      k->words, k->room, k->starts, k->need, k->room_low, k->grown, k->chunk, k->retries);
+                      k->words, k->room, k->starts, k->need, k->room_low, k->grown, k->chunk, k->retries,
+                      k->by_loader ? "the loader" : "the game");
     }
     if (n > 0 && (size_t)n < sizeof text)
         n += ng_patch_status(text + n, sizeof text - (size_t)n); /* one line per game patch */
@@ -1585,6 +1586,14 @@ static void wait_closed(int launch)
      * started again inside one look was taken for the old game, and the loader then waited here through the whole new
      * game with the old start's status. A start that found no process of its own waits for any game, as before */
     while (!stop_asked && !replaced && (lr.pid > 0 ? game_still_ours() : ng_inject_game() > 0)) {
+        if (lr.pid > 0 && ng_inject_suspended(lr.pid)) {
+            usleep(500000); /* game suspended (Rest Mode / app suspend): stay quiet, no memory/disk/network churn */
+            if (unlink(NG_STOP) == 0) {
+                ng_bb("stop file seen while suspended game waited: about to end");
+                stop_asked = 1;
+            }
+            continue;
+        }
         nap(follow ? 500 : 1000); /* the settings page's clients are served meanwhile */
         int took = 0;
         follow = follow && game_still_ours(); /* another process's number now: never the start's again */

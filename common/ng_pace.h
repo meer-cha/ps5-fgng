@@ -133,6 +133,10 @@ struct ng_pack_report {
     volatile uint32_t grown;      /* frames it asked the game for a fresh chunk of the command buffer */
     volatile uint32_t chunk;      /* the free words of the last such chunk */
     volatile uint32_t retries;    /* times it started again after MOTION ran for the lack of room */
+    /* loader copy-in fallback when the game cannot open /data/ps5-fg-ng/lsfg4.ngp directly */
+    volatile uint32_t loader_bytes; /* L  bytes of lsfg4.ngp written into gpu_base + NG_PACK_FILE_OFF */
+    volatile uint32_t loader_done;  /* L  0 = pending, 1 = written, 2 = failed */
+    volatile uint32_t by_loader;    /* C  1 = pack was loaded via loader copy-in */
 };
 
 /* in the core's memory (core/pace.c) */

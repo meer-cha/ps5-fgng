@@ -18,8 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/user.h>
 #include <unistd.h>
@@ -32,6 +34,7 @@
 #include "../common/ng_fx.h"
 #include "../common/ng_game.h"
 #include "../common/ng_inject.h"
+#include "../common/ng_pack.h"
 #include "../common/ng_spare.h" /* every block of the game's spare data, in one chain */
 #include "gametab.h"
 #include "hold.h"
@@ -121,7 +124,7 @@ static const struct ng_access_os access_os = { mdbg_copyout, mdbg_copyin, kernel
 static struct ng_access acc = { .os = &access_os, .raw_running = 1 }; /* its fence (loader/fence.h): no write into a game on its way out */
 /* the UI layer's reads (loader/uiscan.c), counted apart: many of them probe pointers that may lead nowhere, and fail
  * by design. Not in acc's counts, and not the black box's first failed read */
-static struct ng_access ui_acc = { .os = &access_os };
+static struct ng_access ui_acc = { .os = &access_os, .raw_running = 1 };
 static unsigned ticks_cut; /* resident ticks cut short: the game was gone or the fence lost (status: game_access=) */
 
 /* the last write, for the black box when the game is found gone (loader/blackbox.h) */
@@ -307,6 +310,18 @@ static int held_stopped(pid_t pid)
     return pid > 0 && pid == held_pid ? stopped(pid) : 0;
 }
 
+/* 1 = process `pid` is in SSTOP and NOT held by this loader (e.g. PS5 Rest Mode / sceApplicationSuspend, or another
+ * app suspending the BigApp). Never send SIGSTOP/SIGCONT or touch its memory/page tables while suspended. */
+static int ext_stopped(pid_t pid)
+{
+    return pid > 0 && pid != held_pid && stopped(pid) == 1;
+}
+
+int ng_inject_suspended(pid_t pid)
+{
+    return ext_stopped(pid);
+}
+
 /* The game's process is gone, or on its way out. Asked each half second while the core stays: a read of the
  * game's memory is not a test for this (seen: after the game was closed the reads still answered, with what
  * was there before, and the loader stayed "running" until a stop file was made). */
@@ -435,6 +450,8 @@ static int stop(pid_t pid)
     static int no_records;
     memset(&stop_seen, 0, sizeof stop_seen);
     stop_seen.running = -1;
+    if (ext_stopped(pid))
+        return -1;
     if (kill(pid, SIGSTOP) != 0)
         return -1;
     struct ng_stop_passes p = { 0 };
@@ -495,8 +512,12 @@ static int hold(pid_t pid, long long start)
 {
     if (start >= 0 && ng_inject_proc_start(pid) != start)
         return NG_INJ_GAME_GONE;
+    if (ext_stopped(pid))
+        return NG_INJ_WRITE;
     if (stop(pid) == 0 && !gone(pid) && (start < 0 || ng_inject_proc_start(pid) == start))
         return 0;
+    if (ext_stopped(pid))
+        return NG_INJ_WRITE;
     resume(pid);
     return gone(pid) || (start >= 0 && ng_inject_proc_start(pid) != start) ? NG_INJ_GAME_GONE : NG_INJ_WRITE;
 }
@@ -613,6 +634,24 @@ pid_t ng_inject_game(void)
 
 /* when pid's process started (-1: no such process); *closing: a zombie or on its way out (gone()'s test), from the
  * same record; *is_stopped (may be NULL): its state is SSTOP (stopped()'s test) */
+/* System boot time in microseconds (CTL_KERN, KERN_BOOTTIME). FreeBSD computes kinfo_proc.ki_start as
+ * boottime + p_start; across Rest Mode (S3 suspend/resume) or NTP/RTC adjustments boottime shifts, which would make
+ * ki_start change for the same running process. Subtracting boottime recovers the immutable boot-relative p_start. */
+static int read_boottime(long long *out_us)
+{
+#ifdef KERN_BOOTTIME
+    int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+    struct timeval tv;
+    size_t len = sizeof tv;
+    if (sysctl(mib, 2, &tv, &len, NULL, 0) == 0 && len == sizeof tv) {
+        *out_us = (long long)tv.tv_sec * 1000000ll + (long long)tv.tv_usec;
+        return 0;
+    }
+#endif
+    (void)out_us;
+    return -1;
+}
+
 static long long proc_start_stop(pid_t pid, int *closing, int *is_stopped)
 {
     *closing = 1;
@@ -622,16 +661,30 @@ static long long proc_start_stop(pid_t pid, int *closing, int *is_stopped)
         return -1;
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
     static unsigned char buf[8192]; /* the system's record can be larger than the SDK's struct */
-    size_t len = sizeof buf;
-    if (sysctl(mib, 4, buf, &len, NULL, 0) != 0 || len < sizeof(struct kinfo_proc))
-        return -1;
-    const struct kinfo_proc *ki = (const struct kinfo_proc *)buf;
-    if (ki->ki_pid != pid)
-        return -1;
-    *closing = ki->ki_stat == SZOMB || (ki->ki_flag & P_WEXIT) != 0;
-    if (is_stopped)
-        *is_stopped = ki->ki_stat == SSTOP;
-    return (long long)ki->ki_start.tv_sec * 1000000ll + (long long)ki->ki_start.tv_usec;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        long long bt0 = 0, bt1 = 0;
+        const int has_bt0 = read_boottime(&bt0) == 0;
+        size_t len = sizeof buf;
+        if (sysctl(mib, 4, buf, &len, NULL, 0) != 0 || len < sizeof(struct kinfo_proc))
+            return -1;
+        const int has_bt1 = read_boottime(&bt1) == 0;
+        if (has_bt0 && has_bt1 && bt0 != bt1)
+            continue; /* boottime shifted concurrently with KERN_PROC_PID: retry */
+        const struct kinfo_proc *ki = (const struct kinfo_proc *)buf;
+        if (ki->ki_pid != pid)
+            return -1;
+        *closing = ki->ki_stat == SZOMB || (ki->ki_flag & P_WEXIT) != 0;
+        if (is_stopped)
+            *is_stopped = ki->ki_stat == SSTOP;
+        long long st = (long long)ki->ki_start.tv_sec * 1000000ll + (long long)ki->ki_start.tv_usec;
+        if (has_bt0 && has_bt1) {
+            st -= bt0;
+            if (st < 0)
+                st = 0;
+        }
+        return st;
+    }
+    return -1;
 }
 
 static long long proc_start(pid_t pid, int *closing)
@@ -1953,6 +2006,13 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     if (strlen(image_path) >= sizeof s.image_path)
         STOP(NG_INJ_INTERNAL, "the core image path is too long");
     strcpy(s.image_path, image_path);
+    {
+        struct stat st;
+        if (stat(NG_PACK_PATH, &st) == 0 && S_ISREG(st.st_mode) &&
+            (uint64_t)st.st_size >= sizeof(struct ngp_header) &&
+            (uint64_t)st.st_size <= NG_PACK_FILE_MAX)
+            s.pack_at_start = 1;
+    }
     s.state = NG_ST_ARMED;
 
     /* the core image, as a file the game reads itself */
@@ -2142,11 +2202,17 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
     struct ng_web_menu webqr_look = { NG_WEBQR_MENU_UNKNOWN, ng_webqr_block.menu_beat, 0, 0 }; /* this game's */
     int webqr_pending = 0;
     int unreadable = 0; /* the loop ended on reads that failed with the game not listed as ended yet (below) */
+    int suspended = 0;  /* 1 = game is currently suspended by the system (Rest Mode / sceApplicationSuspend) */
+    int pack_pushed = 0; /* 1 = loader already handled lsfg4.ngp copy-in (or failed) for this session */
+    long long resume_grace_until = 0; /* monotonic ms until which transient post-wakeup read errors are tolerated */
     for (int i = 0; i < 7500; i++) { /* 150 s in all */
-        if (resident)
+        if (suspended) {
+            sleep_ms(500);
+        } else if (resident) {
             idle_ms(20); /* the core stays: the loader's own time (the settings page) */
-        else
+        } else {
             sleep_ms(20);
+        }
         /* each pass, before any read or write: the game's process gone or on its way out, or the fence's word gone.
          * Nothing to take out then (crash1.json change 3) */
         if (game_ended(pid)) {
@@ -2154,6 +2220,28 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             snprintf(r->why, sizeof r->why, resident ? "the game ended" : "the game ended during the probe");
             r->shared = s;
             return NG_INJ_GAME_GONE;
+        }
+        /* When the system suspends the game (Rest Mode / sceApplicationSuspend or media app switch), go completely
+         * quiet: zero game memory reads/writes, zero sensor/SMC polls, zero status.txt/UDP traffic, zero SIGSTOP/
+         * SIGCONT, and do not count misses. Stay quiet until SSTOP clears, then give 30 s grace for post-wakeup
+         * debugger/memory recovery. */
+        if ((resident || holding) && ext_stopped(pid)) {
+            if (!suspended) {
+                suspended = 1;
+                misses = 0;
+                ng_bb("probe: game pid %d suspended by the system (Rest Mode / app suspend): pausing loader activity",
+                      (int)pid);
+            }
+            if (resident || holding)
+                i = 0;
+            continue;
+        }
+        if (suspended) {
+            suspended = 0;
+            misses = 0;
+            resume_grace_until = ng_bb_ms() + 30000;
+            ng_bb("probe: game pid %d resumed from system suspend: resuming loader activity (30 s read grace)",
+                  (int)pid);
         }
         if (i % 25 == 0)
             ng_gametab_poll();
@@ -2163,14 +2251,30 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 snprintf(r->why, sizeof r->why, "the game ended during the probe");
                 return NG_INJ_GAME_GONE;
             }
+            if ((resident || holding) && ext_stopped(pid)) {
+                misses = 0;
+                continue;
+            }
+            if (resume_grace_until && ng_bb_ms() < resume_grace_until) {
+                misses = 0;
+                if (resident || holding)
+                    i = 0;
+                continue;
+            }
             if (++misses > 50) { /* in a row: about 1 s */
                 /* at a close the reads can fail for longer than that before the system lists the game as on its way
                  * out (crash1.json, 09:02): up to 3 s more for that, asked every 20 ms, before the core is taken as
                  * failed. Nothing is read or written meanwhile */
-                int ended = 0;
-                for (int w = 0; w < 150 && !ended; w++) {
+                int ended = 0, became_susp = 0;
+                for (int w = 0; w < 150 && !ended && !became_susp; w++) {
                     sleep_ms(20);
                     ended = game_ended(pid);
+                    if (!ended && (resident || holding) && ext_stopped(pid))
+                        became_susp = 1;
+                }
+                if (became_susp) {
+                    misses = 0;
+                    continue;
                 }
                 if (ended) {
                     bb_gone(pid, "the game's memory could not be read any more");
@@ -2186,7 +2290,8 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
         }
         misses = 0;
         if (s.state == NG_ST_LOADED && !s.go) {
-            if (s.image_sum != image_sum) {
+            const int copy_in = s.stay && s.image_sum == 0;
+            if (!copy_in && s.image_sum != image_sum) {
                 code = NG_INJ_CORE;
                 snprintf(r->why, sizeof r->why, "the game read a different core image than the loader wrote");
                 break;
@@ -2206,8 +2311,9 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * stopped and still alive, whose proc in the SDK's cache is the system's, and the core's first word read
              * back after it (crash1.json change 8). A game that does not stop in time runs on: tried again on a later
              * pass, three times, then the core is taken out the usual way (the stop request and the unhook below) */
-            ng_bb("probe: the core is loaded; about to stop pid %d to make its memory at %#llx executable", (int)pid,
-                  (unsigned long long)s.region);
+            ng_bb("probe: %s; about to stop pid %d to %smake its memory at %#llx executable",
+                  copy_in ? "the game could not open core.img (-1)" : "the core is loaded", (int)pid,
+                  copy_in ? "write the core and " : "", (unsigned long long)s.region);
             const int held_core = hold(pid, pid_start);
             if (held_core == NG_INJ_GAME_GONE) {
                 bb_gone(pid, "at the stop for the core's memory");
@@ -2223,9 +2329,18 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
                 snprintf(r->why, sizeof r->why, "the game could not be stopped to make the core's memory executable");
                 break;
             }
-            ng_bb_nosync("probe: stopped; about to make the core's memory executable");
+            ng_bb_nosync("probe: stopped; about to %smake the core's memory executable",
+                         copy_in ? "write the core image and " : "");
+            int copied = 1;
+            if (copy_in) {
+                const long long copy_t0 = ng_bb_ms();
+                copied = proc_held(pid) && wr(pid, s.region, ng_core_img, ng_core_img_len) == 0;
+                if (copied)
+                    ng_bb_nosync("probe: the core is in the game's memory, written by the loader in %lld ms",
+                                 ng_bb_ms() - copy_t0);
+            }
             uint64_t first = 0;
-            const int made = proc_held(pid) &&
+            const int made = copied && proc_held(pid) &&
                              kernel_mprotect(pid, (intptr_t)s.region, region_bytes, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
             const int seen = made && rd(pid, s.region, &first, 8) == 0 && first == head->magic;
             /* the word that lets the core run goes in within the same stop: the system's debugger call was seen to
@@ -2233,10 +2348,17 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
              * the pass came back here without end, with the game stopped most of the time */
             const uint32_t go = 1;
             const int told = seen && wr(pid, shared_at + offsetof(struct ng_shared, go), &go, sizeof go) == 0;
-            ng_bb_nosync("probe: about to resume pid %d (memory made executable %d, read back %d, told to go %d)", (int)pid,
-                         made, seen, told);
+            ng_bb_nosync("probe: about to resume pid %d (copied %d, memory made executable %d, read back %d, told to go %d)",
+                         (int)pid, copied, made, seen, told);
             resume(pid);
             ng_bb("probe: resumed pid %d", (int)pid);
+            if (!copied) {
+                ng_bb("probe: the core image could not be written into the game (the system's call said %d, errno %d, "
+                      "read back failed %d)", acc.fail_said, acc.fail_errno, acc.fail_back);
+                code = NG_INJ_CORE;
+                snprintf(r->why, sizeof r->why, "the core image could not be written into the game");
+                break;
+            }
             if (!seen) {
                 code = NG_INJ_CORE;
                 snprintf(r->why, sizeof r->why, made ? "the core's memory could not be read back after it was made executable"
@@ -2252,6 +2374,46 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             }
             ng_bb("probe: the core is told to go (writes by the system's call %u, by the raw path %u)", acc.writes_system,
                   acc.writes_raw);
+        }
+        /* LSFG 4 pack loader fallback: when the game could not open /data/ps5-fg-ng/lsfg4.ngp directly, the core
+         * allocated the 4 MiB GPU block and set pack_need = 1; write lsfg4.ngp into gpu_base + NG_PACK_FILE_OFF. */
+        if (s.state == NG_ST_RUNNING && s.pack_need == 1 && !pack_pushed && s.gpu_base && s.gpu_bytes >= NG_PACK_GPU_BYTES) {
+            struct ng_pace pace_tmp;
+            uint64_t report_at = 0;
+            if (rd(pid, shared_at + NG_PACE_OFFSET, &pace_tmp, sizeof pace_tmp) == 0)
+                report_at = ng_pace_report_at(&pace_tmp, s.region, s.region_bytes);
+            if (report_at) {
+                pack_pushed = 1;
+                uint32_t pdone = 2;
+                uint64_t plen = 0;
+                const uint64_t pack_rep_at = report_at + offsetof(struct ng_pace_report, pack);
+                if (ng_access_region_ok(s.gpu_base, s.gpu_bytes, NG_PACK_GPU_BYTES, 0x10000, base, base + game->image_end,
+                                        shared_at, shared_at + game->shared_bytes)) {
+                    FILE *pf = fopen(NG_PACK_PATH, "rb");
+                    uint8_t *pbuf = NULL;
+                    if (pf) {
+                        if (fseek(pf, 0, SEEK_END) == 0) {
+                            const long sz = ftell(pf);
+                            if (sz >= (long)sizeof(struct ngp_header) && (uint64_t)sz <= NG_PACK_FILE_MAX &&
+                                fseek(pf, 0, SEEK_SET) == 0) {
+                                pbuf = malloc((size_t)sz);
+                                if (pbuf && fread(pbuf, 1, (size_t)sz, pf) == (size_t)sz)
+                                    plen = (uint64_t)sz;
+                            }
+                        }
+                        fclose(pf);
+                    }
+                    if (pbuf && plen && wr(pid, s.gpu_base + NG_PACK_FILE_OFF, pbuf, (size_t)plen) == 0) {
+                        const uint32_t pbytes = (uint32_t)plen;
+                        if (wr(pid, pack_rep_at + offsetof(struct ng_pack_report, loader_bytes), &pbytes, sizeof pbytes) == 0)
+                            pdone = 1;
+                    }
+                    free(pbuf);
+                }
+                wr(pid, pack_rep_at + offsetof(struct ng_pack_report, loader_done), &pdone, sizeof pdone);
+                ng_bb("probe: the game could not open %s: the loader's write of its %llu bytes %s", NG_PACK_PATH,
+                      (unsigned long long)plen, pdone == 1 ? "is in" : "failed");
+            }
         }
         if (s.state == NG_ST_FAILED)
             break;
@@ -2517,6 +2679,11 @@ int ng_inject_probe(struct ng_inject_result *r, const char *image_path, struct n
             return code;
         snprintf(r->why, sizeof r->why, "the game ended");
         return NG_INJ_GAME_GONE;
+    }
+    if (unreadable || ext_stopped(pid)) {
+        /* Never send SIGSTOP/SIGCONT or attempt memory teardown when reads failed or the system suspended the game. */
+        ng_bb("probe: skipping stop/unhook teardown (unreadable %d, suspended %d)", unreadable, ext_stopped(pid));
+        return code;
     }
     /* the L3+R3 effect's own memory (core/fx.c): the game's back under its image while the core still runs */
     if (r->apply_hooked)

@@ -238,6 +238,16 @@ static int hits_blocked(const struct entry *u, uint32_t off, uint32_t bytes, voi
     return 0;
 }
 
+static int is_ultrawide_name(const char *s)
+{
+    if (!s)
+        return 0;
+    for (const char *p = s; *p; p++)
+        if (!strncasecmp(p, "ultrawide", 9) || !strncasecmp(p, "21:9", 4) || !strncasecmp(p, "32:9", 4))
+            return 1;
+    return 0;
+}
+
 /* an entry's state from its file and settings.txt: not usable (why), off or wanted, and its own xml_<id> line */
 static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp)
 {
@@ -264,6 +274,9 @@ static void entry_rules(struct entry *u, const struct ng_patch_set *set, int psp
     for (unsigned c = 0; c < P.choices; c++)
         if (P.choice_id[c] == e->id)
             u->chosen = P.choice_on[c];
+    /* ultrawide XML entries squeeze a 16:9 screen: keep off unless explicitly enabled by xml_<id>=1 */
+    if (u->chosen < 0 && u->state == X_WANT && is_ultrawide_name(e->name))
+        u->state = X_OFF;
     if (u->chosen >= 0 && level != 0 && (u->state == X_OFF || u->state == X_WANT))
         u->state = u->chosen ? X_WANT : X_OFF;
 }
@@ -595,7 +608,7 @@ void ng_patch_prepare(const struct ng_cfg *cfg, const char *xml_dir, const char 
     for (int k = 0, np = psp_paths(psp_file, psp, NG_PATCH_PSP); k < np; k++) {
         const char *slash = strrchr(psp[k], '/');
         char shown[80];
-        snprintf(shown, sizeof shown, "xml_prospero/%s", slash ? slash + 1 : psp[k]);
+        snprintf(shown, sizeof shown, "xml_prospero/%.66s", slash ? slash + 1 : psp[k]);
         load_file(psp[k], shown, 1);
     }
     write_log();
