@@ -237,7 +237,7 @@ static float run_cam(void)
     return out;
 }
 
-static void ultrawide_01_003_001_exec(const struct ng_patch_def *def, float want_aspect, uint32_t mul, float want_pa)
+static void ultrawide_01_003_001_exec(const struct ng_patch_def *def, float want_aspect, uint32_t num48, float want_pa)
 {
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx"))
@@ -303,7 +303,7 @@ static void ultrawide_01_003_001_exec(const struct ng_patch_def *def, float want
     for (int i = 0; i < 3; i++) {
         memcpy(p_ui + (UW_UI_W & 0xfffu), &res[i][0], 4);
         memcpy(p_ui + (UW_UI_H & 0xfffu), &res[i][1], 4);
-        const int32_t log_w = (res[i][0] * (int32_t)mul) >> 4;
+        const int32_t log_w = (res[i][0] * (int32_t)num48) / 48;
         EXPECT(fn_getw(NULL) == (uint32_t)log_w);
         EXPECT(fn_hwvp(NULL) == (uint32_t)res[i][0]); /* GPU hardware viewport keeps physical width! */
         int32_t gw = 0, gh = 0;
@@ -314,7 +314,7 @@ static void ultrawide_01_003_001_exec(const struct ng_patch_def *def, float want
     /* 5. MovieImpl::SetViewport at 4K */
     memcpy(p_ui + (UW_UI_W & 0xfffu), &res[0][0], 4);
     memcpy(p_ui + (UW_UI_H & 0xfffu), &res[0][1], 4);
-    const int32_t log4k = (3840 * (int32_t)mul) >> 4;
+    const int32_t log4k = (3840 * (int32_t)num48) / 48;
     typedef void (*setvp_fn)(uint64_t, const struct sf_viewport *);
     const setvp_fn fn_setvp = (setvp_fn)(uintptr_t)(UW_BASE + UW_SETVP);
 
@@ -336,8 +336,10 @@ static void ultrawide_01_003_001_exec(const struct ng_patch_def *def, float want
     EXPECT(!memcmp(&vp_copy, &vp_sub, sizeof vp_sub));
     EXPECT(setvp_got.buf_w == 3840 && setvp_got.buf_h == 2160 && setvp_got.top == 100 && setvp_got.h == 200 &&
            setvp_got.flags == 7 && f2u(setvp_got.aspect) == f2u(want_pa));
-    if (mul == 21)
+    if (num48 == 63)
         EXPECT(setvp_got.left == 3444 && setvp_got.w == 305 && setvp_got.sc_left == 3429 && setvp_got.sc_w == 335);
+    else if (num48 == 64)
+        EXPECT(setvp_got.left == 3450 && setvp_got.w == 300 && setvp_got.sc_left == 3435 && setvp_got.sc_w == 330);
     else
         EXPECT(setvp_got.left == 3580 && setvp_got.w == 200 && setvp_got.sc_left == 3570 && setvp_got.sc_w == 220);
 
@@ -365,15 +367,17 @@ static void ultrawide_01_003_001(void)
 {
     const struct ng_patch_set *s = &ng_patch_set_gta6_01_003_001;
     const struct ng_game *g = &ng_game_gta6_01_003_001;
-    EXPECT(s->opt_count == 2 && s->sw_count == 2);
+    EXPECT(s->opt_count == 3 && s->sw_count == 3);
     const int i21 = ng_patch_find(s, "vi-ultrawide-21-9");
     const int i32 = ng_patch_find(s, "vi-ultrawide-32-9");
-    EXPECT(i21 == (int)s->count && i32 == (int)s->count + 1);
-    const struct ng_patch_def *d21 = &s->opt[0], *d32 = &s->opt[1];
-    EXPECT(d21->group == 7 && d32->group == 7 && d21->lines == 10 && d32->lines == 10);
+    const int i5k = ng_patch_find(s, "vi-ultrawide-5k2k");
+    EXPECT(i21 == (int)s->count && i32 == (int)s->count + 1 && i5k == (int)s->count + 2);
+    const struct ng_patch_def *d21 = &s->opt[0], *d32 = &s->opt[1], *d5k = &s->opt[2];
+    EXPECT(d21->group == 7 && d32->group == 7 && d5k->group == 7 &&
+           d21->lines == 10 && d32->lines == 10 && d5k->lines == 10);
 
     /* verify zero overlap with every built-in patch, keep[], blocked[], print[], and game.c hooks */
-    for (unsigned k = 0; k < 2; k++) {
+    for (unsigned k = 0; k < 3; k++) {
         const struct ng_patch_def *d = &s->opt[k];
         for (unsigned j = 0; j < d->lines; j++) {
             const struct ng_patch_line *l = &d->line[j];
@@ -392,7 +396,7 @@ static void ultrawide_01_003_001(void)
         }
     }
 
-    /* populate stand-in memory with 01.003.001 stock bytes and test vi_ultrawide=1, =2, and fov conflict */
+    /* populate stand-in memory with 01.003.001 stock bytes and test vi_ultrawide=1, =2, =3, and fov conflict */
     memset(mem, 0, mem_bytes);
     for (unsigned p = 0; p < s->count; p++) {
         if (!strcmp(s->patch[p].id, "pssr-on"))
@@ -408,7 +412,7 @@ static void ultrawide_01_003_001(void)
     cfg.vi_ultrawide = 1;
     ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
     ng_patch_launch(g, &io, 16ll << 30, 0, g->pad_lo, 1164);
-    EXPECT(ng_patch_result(i21, NULL) == 1 && ng_patch_result(i32, NULL) == 0);
+    EXPECT(ng_patch_result(i21, NULL) == 1 && ng_patch_result(i32, NULL) == 0 && ng_patch_result(i5k, NULL) == 0);
     for (unsigned q = 0; q < d21->lines; q++)
         EXPECT(!memcmp(mem + d21->line[q].at, d21->line[q].now, d21->line[q].bytes));
     /* live FOV change while ultrawide is in must wait for next start */
@@ -421,7 +425,10 @@ static void ultrawide_01_003_001(void)
         memcpy(mem + d21->line[q].at, d21->line[q].was, d21->line[q].bytes);
     ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
     ng_patch_launch(g, &io, 16ll << 30, 0, g->pad_lo, 1164);
-    EXPECT(ng_patch_result(ng_patch_find(s, "fov-120"), NULL) == 1 && ng_patch_result(i21, NULL) == 3);
+    const int ifov120 = ng_patch_find(s, "fov-120");
+    EXPECT(ng_patch_result(ifov120, NULL) == 1 && ng_patch_result(i21, NULL) == 3);
+    for (unsigned q = 0; q < s->patch[ifov120].lines; q++)
+        memcpy(mem + s->patch[ifov120].line[q].at, s->patch[ifov120].line[q].was, s->patch[ifov120].line[q].bytes);
 
     /* vi_ultrawide = 2 applies 32:9 */
     for (unsigned q = 0; q < d32->lines; q++)
@@ -430,13 +437,33 @@ static void ultrawide_01_003_001(void)
     cfg.vi_ultrawide = 2;
     ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
     ng_patch_launch(g, &io, 16ll << 30, 0, g->pad_lo, 1164);
-    EXPECT(ng_patch_result(i32, NULL) == 1 && ng_patch_result(i21, NULL) == 0);
+    EXPECT(ng_patch_result(i32, NULL) == 1 && ng_patch_result(i21, NULL) == 0 && ng_patch_result(i5k, NULL) == 0);
     for (unsigned q = 0; q < d32->lines; q++)
         EXPECT(!memcmp(mem + d32->line[q].at, d32->line[q].now, d32->line[q].bytes));
 
+    /* vi_ultrawide = 3 applies 5K2K (64:27) and also blocks live fov and yields to launch fov */
+    for (unsigned q = 0; q < d5k->lines; q++)
+        memcpy(mem + d5k->line[q].at, d5k->line[q].was, d5k->line[q].bytes);
+    ng_cfg_defaults(&cfg);
+    cfg.vi_ultrawide = 3;
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, 16ll << 30, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(i5k, NULL) == 1 && ng_patch_result(i21, NULL) == 0 && ng_patch_result(i32, NULL) == 0);
+    for (unsigned q = 0; q < d5k->lines; q++)
+        EXPECT(!memcmp(mem + d5k->line[q].at, d5k->line[q].now, d5k->line[q].bytes));
+    said[0] = 0;
+    cfg.fov = 130;
+    EXPECT(ng_patch_live(&cfg, said, sizeof said) == 0 && strstr(said, "not while vi-ultrawide-5k2k is in") != NULL);
+    for (unsigned q = 0; q < d5k->lines; q++)
+        memcpy(mem + d5k->line[q].at, d5k->line[q].was, d5k->line[q].bytes);
+    ng_patch_prepare(&cfg, NULL, NULL, NULL, NULL);
+    ng_patch_launch(g, &io, 16ll << 30, 0, g->pad_lo, 1164);
+    EXPECT(ng_patch_result(ng_patch_find(s, "fov-130"), NULL) == 1 && ng_patch_result(i5k, NULL) == 3);
+
 #if defined(__x86_64__)
-    ultrawide_01_003_001_exec(d21, 21.0f / 9.0f, 21u, 21.0f / 16.0f);
-    ultrawide_01_003_001_exec(d32, 32.0f / 9.0f, 32u, 32.0f / 16.0f);
+    ultrawide_01_003_001_exec(d21, 21.0f / 9.0f, 63u, 21.0f / 16.0f);
+    ultrawide_01_003_001_exec(d32, 32.0f / 9.0f, 96u, 32.0f / 16.0f);
+    ultrawide_01_003_001_exec(d5k, 64.0f / 27.0f, 64u, 4.0f / 3.0f);
 #endif
 }
 

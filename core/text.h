@@ -102,6 +102,13 @@ struct text_part_words {
 /* row horizontal anchor for ultrawide pre-squeeze (struct text_head row_align) */
 enum { TEXT_ALIGN_LEFT = 0, TEXT_ALIGN_CENTER = 1, TEXT_ALIGN_RIGHT = 2 };
 
+/* horizontal squeeze denominator for struct text_head x_scale and struct text_view x_scale:
+ * 48 (or 0) = 16:9 (1:1), 63 = 21:9 (21/16), 64 = 5K2K 64:27 (4/3), 96 = 32:9 (2:1) */
+#define TEXT_X_SCALE_BASE 48u
+#define TEXT_X_SCALE_21_9 63u
+#define TEXT_X_SCALE_5K2K 64u
+#define TEXT_X_SCALE_32_9 96u
+
 struct text_head {
     uint32_t origin, size, shift, boxes; /* frame texels; shift 1: a frame texel is two layout texels */
     uint32_t palette[16];
@@ -122,7 +129,7 @@ struct text_head {
      * outside; pic_z 0 = none. pic_pal: the palette index whose alpha fades it */
     uint32_t pic_a, pic_z, pic_pal;
     struct text_part_words part[TEXT_PARTS];
-    uint32_t x_scale; /* low 16: horizontal squeeze numerator over 16 (0/16 = 16:9, 21 = 21:9, 32 = 32:9); high 16: layout_w */
+    uint32_t x_scale; /* low 16: horizontal squeeze numerator over 48 (0/48 = 16:9, 63 = 21:9, 64 = 5K2K, 96 = 32:9); high 16: layout_w */
     uint32_t unused2[33 - 5 - TEXT_PROBES - 3 - 4 * TEXT_PARTS - 1];
 };
 _Static_assert(sizeof(struct text_head) == 1024, "the cells start at word 256 (shaders/text/text.comp)");
@@ -251,7 +258,7 @@ struct text_view {
     const char *qr_code;      /* the page's key, 6 digits; with qr */
     uint32_t menu;            /* 1 = the game is in a menu (core/text.c in_menu, the card's own decision: its
                                * Settings menu, or no world drawn): no counter there, whatever level says */
-    uint32_t x_scale;         /* ultrawide horizontal pre-squeeze numerator over 16: 0 or 16 = 16:9, 21 = 21:9, 32 = 32:9 */
+    uint32_t x_scale;         /* ultrawide horizontal pre-squeeze numerator over 48: 0/48 = 16:9, 63 = 21:9, 64 = 5K2K, 96 = 32:9 */
 };
 /* the draft for this frame; 0 = nothing to draw */
 int ti_compose(struct text_draft *d, const struct text_view *v);

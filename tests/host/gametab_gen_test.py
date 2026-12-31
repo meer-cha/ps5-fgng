@@ -1929,7 +1929,7 @@ NEW_STEPPERS = {
     "weather": (0x03251294, ["As shipped", "Dynamic", "Story fix", "Classic fix"]),
     "fov": (0xBA02916A, ["The game's own", "110 %", "120 %", "130 %", "140 %"]),
     "xml_patches": (0x90AE5FA7, ["None", "All in the folder", "Also PS Patch System's"]),
-    "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9"]),
+    "vi_ultrawide": (0xF940DF08, ["Off", "21:9", "32:9", "5K2K (64:27)"]),
     "vi_dismember": (0x6D126853, ["Off", "25 %", "50 %", "100 %"]),
 }
 # the rows that stay numbers: true amounts (Sharpening and Counter Background in percent, Frame Queue in frames), and

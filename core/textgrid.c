@@ -55,7 +55,9 @@ void tg_clear(struct text_draft *d)
 
 void tg_x_scale(struct text_draft *d, uint32_t scale)
 {
-    d->grid.head.x_scale = (scale == 21u || scale == 32u) ? (scale | d->layout_w << 16) : 0u;
+    d->grid.head.x_scale = (scale == TEXT_X_SCALE_21_9 || scale == TEXT_X_SCALE_5K2K || scale == TEXT_X_SCALE_32_9)
+                               ? (scale | d->layout_w << 16)
+                               : 0u;
 }
 
 void tg_row_align(struct text_draft *d, uint32_t row, uint32_t align)
@@ -97,26 +99,28 @@ uint32_t tg_put(struct text_draft *d, uint32_t col, uint32_t row, const char *s,
         d->rows_lo = row < d->rows_lo ? row : d->rows_lo, d->rows_hi = row + 1 > d->rows_hi ? row + 1 : d->rows_hi;
         uint32_t px0 = from * TEXT_CELL_W, px1 = col * TEXT_CELL_W + TEXT_SHADOW;
         const uint32_t xs = d->grid.head.x_scale & 0xffffu;
-        if (xs > 16u) {
+        if (xs > TEXT_X_SCALE_BASE) {
             const uint32_t align = (d->grid.head.row_align[row >> 4] >> ((row & 15u) * 2u)) & 3u;
             const uint32_t lw = d->layout_w;
             if (align == TEXT_ALIGN_RIGHT) {
                 const uint32_t r0 = px0 < lw ? lw - px0 : 0u;
                 const uint32_t r1 = px1 < lw ? lw - px1 : 0u;
-                const uint32_t off0 = (r0 * 16u + xs - 1u) / xs;
-                const uint32_t off1 = (r1 * 16u) / xs;
+                const uint32_t off0 = (r0 * TEXT_X_SCALE_BASE + xs - 1u) / xs;
+                const uint32_t off1 = (r1 * TEXT_X_SCALE_BASE) / xs;
                 px0 = off0 < lw ? lw - off0 : 0u;
                 px1 = off1 < lw ? lw - off1 : 0u;
             } else if (align == TEXT_ALIGN_CENTER) {
                 const int32_t hw = (int32_t)(lw / 2u);
                 const int32_t d0 = (int32_t)px0 - hw, d1 = (int32_t)px1 - hw, si = (int32_t)xs;
-                int32_t p0 = hw + (d0 >= 0 ? (d0 * 16) / si : -((-d0 * 16 + si - 1) / si));
-                int32_t p1 = hw + (d1 >= 0 ? (d1 * 16 + si - 1) / si : -((-d1 * 16) / si));
+                int32_t p0 = hw + (d0 >= 0 ? (d0 * (int32_t)TEXT_X_SCALE_BASE) / si
+                                           : -((-d0 * (int32_t)TEXT_X_SCALE_BASE + si - 1) / si));
+                int32_t p1 = hw + (d1 >= 0 ? (d1 * (int32_t)TEXT_X_SCALE_BASE + si - 1) / si
+                                           : -((-d1 * (int32_t)TEXT_X_SCALE_BASE) / si));
                 px0 = p0 < 0 ? 0u : (uint32_t)p0;
                 px1 = p1 < 0 ? 0u : (uint32_t)p1 > lw ? lw : (uint32_t)p1;
             } else {
-                px0 = (px0 * 16u) / xs;
-                px1 = (px1 * 16u + xs - 1u) / xs;
+                px0 = (px0 * TEXT_X_SCALE_BASE) / xs;
+                px1 = (px1 * TEXT_X_SCALE_BASE + xs - 1u) / xs;
             }
             if (px1 > lw)
                 px1 = lw;

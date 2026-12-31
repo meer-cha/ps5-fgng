@@ -199,12 +199,14 @@ static void palette(struct text_draft *d, const struct text_view *v)
 
 static uint32_t uw_scale(const struct text_view *v)
 {
-    return v->x_scale == 21u || v->x_scale == 32u ? v->x_scale : 16u;
+    return v->x_scale == TEXT_X_SCALE_21_9 || v->x_scale == TEXT_X_SCALE_5K2K || v->x_scale == TEXT_X_SCALE_32_9
+               ? v->x_scale
+               : TEXT_X_SCALE_BASE;
 }
 
 static uint32_t uw_x(uint32_t px, uint32_t s)
 {
-    return s == 16u ? px : (px * 16u + s / 2u) / s;
+    return s == TEXT_X_SCALE_BASE ? px : (px * TEXT_X_SCALE_BASE + s / 2u) / s;
 }
 
 static void graph(struct text_draft *d, const struct text_view *v, uint32_t col, uint32_t row)
@@ -317,7 +319,8 @@ static void rates(struct text_draft *d, const struct text_view *v)
      * at 4K its top (248) stays a row's height under them (215) */
     if (v->counter_box) {
         const uint32_t s = uw_scale(v);
-        const uint32_t pad_x = uw_x(16u, s), sh_x = s == 16u ? TEXT_SHADOW : (TEXT_SHADOW * 16u + s - 1u) / s;
+        const uint32_t pad_x = uw_x(16u, s),
+                       sh_x = s == TEXT_X_SCALE_BASE ? TEXT_SHADOW : (TEXT_SHADOW * TEXT_X_SCALE_BASE + s - 1u) / s;
         const uint32_t back = fade(RGBA(10, 10, 20, 255), (v->counter_box * 255u + 50u) / 100u);
         tg_box(d, (int32_t)d->x0 - (int32_t)pad_x, (int32_t)d->y0 - 8, (int32_t)(d->x1 - sh_x) + (int32_t)pad_x,
                (int32_t)(d->y1 - TEXT_SHADOW) + 10, back, back, 14, 0, 0, 0);
@@ -375,10 +378,10 @@ static void intro(struct text_draft *d, const struct text_view *v)
     const uint32_t row = (y0 + h) / TEXT_CELL_H + 1;
     tg_row_align(d, row, TEXT_ALIGN_CENTER);
     int32_t bx0 = (int32_t)((col - 1) * TEXT_CELL_W), bx1 = (int32_t)((col + n + 1) * TEXT_CELL_W);
-    if (s != 16u) {
+    if (s != TEXT_X_SCALE_BASE) {
         const int32_t hw = (int32_t)(d->layout_w / 2u);
-        bx0 = hw + (bx0 - hw) * 16 / (int32_t)s;
-        bx1 = hw + (bx1 - hw) * 16 / (int32_t)s;
+        bx0 = hw + (bx0 - hw) * (int32_t)TEXT_X_SCALE_BASE / (int32_t)s;
+        bx1 = hw + (bx1 - hw) * (int32_t)TEXT_X_SCALE_BASE / (int32_t)s;
     }
     tg_box(d, bx0, (int32_t)(row * TEXT_CELL_H) - 10, bx1,
            (int32_t)((row + 1) * TEXT_CELL_H) + 10, fade(RGBA(10, 10, 20, 150), v->intro_alpha),
@@ -423,11 +426,12 @@ static void qr_card(struct text_draft *d, uint32_t s)
         return;
     const uint32_t x1 = (d->layout_w - right) & ~1u, y1 = (d->layout_h - foot) & ~1u, x0 = x1 - w, y0 = y1 - h;
     tg_box(d, (int32_t)x0, (int32_t)y0, (int32_t)x1, (int32_t)y1, CARD_BACK0, CARD_BACK1, card_px(d, CARD_RADIUS), 0, 0, 0);
-    const uint32_t tx0 = x0 + uw_x(card_px(d, CARD_PAD), s), tx1 = s == 16u ? x0 + card_px(d, CARD_PAD + TEXT_CARD_W) : tx0 + uw_x(card_px(d, TEXT_CARD_W), s);
+    const uint32_t tx0 = x0 + uw_x(card_px(d, CARD_PAD), s),
+                   tx1 = s == TEXT_X_SCALE_BASE ? x0 + card_px(d, CARD_PAD + TEXT_CARD_W) : tx0 + uw_x(card_px(d, TEXT_CARD_W), s);
     tg_part(d, 0, tx0, y0 + card_px(d, CARD_TOP), tx1, y0 + card_px(d, CARD_TOP + TEXT_CARD_TITLE_H), TEXT_CARD_AT,
             TEXT_CARD_W, TEXT_CARD_TITLE_H, PAL_QR);
     const uint32_t side = card_px(d, CARD_QR), qr_w = uw_x(side, s);
-    const uint32_t qx = s == 16u ? x0 + card_px(d, (CARD_W - CARD_QR) / 2) : x0 + (w - qr_w) / 2u;
+    const uint32_t qx = s == TEXT_X_SCALE_BASE ? x0 + card_px(d, (CARD_W - CARD_QR) / 2) : x0 + (w - qr_w) / 2u;
     const uint32_t qy = y0 + card_px(d, CARD_QR_AT);
     tg_picture(d, qx, qy, qx + qr_w, qy + side, PAL_QR);
     tg_part(d, 1, tx0, y0 + card_px(d, CARD_LINES_AT), tx1, y0 + card_px(d, CARD_LINES_AT + TEXT_CARD_LINES_H),
@@ -454,7 +458,7 @@ static void qr_text_card(struct text_draft *d, const struct text_view *v)
         return;
     const uint32_t col1 = cols - margin, col0 = col1 - wide - 4u, row0 = row1 - 5u; /* a free row above and below */
     int32_t bx0 = (int32_t)(col0 * TEXT_CELL_W), bx1 = (int32_t)(col1 * TEXT_CELL_W);
-    if (s != 16u) {
+    if (s != TEXT_X_SCALE_BASE) {
         const uint32_t lw = d->layout_w;
         bx1 = (int32_t)(lw - uw_x(lw - (uint32_t)bx1, s));
         bx0 = (int32_t)(lw - uw_x(lw - (uint32_t)bx0, s));
@@ -486,7 +490,10 @@ static void ti_mark_scaled(struct text_draft *d, uint32_t shown_w, uint32_t show
     field[3] = field[1] + (fw * TEXT_LOGO_H + TEXT_LOGO_W / 2) / TEXT_LOGO_W;
     for (uint32_t i = 0; i < 4; i++) { /* outward: the VI's soft edge stays inside */
         const uint32_t p = (mark_cover[i] * lh + (i < 2 ? 0u : 107999u)) / 108000u;
-        box[i] = (i & 1u) ? p : (s == 16u ? p : i == 0 ? (p * 16u) / s : (p * 16u + s - 1u) / s);
+        box[i] = (i & 1u) ? p
+                          : (s == TEXT_X_SCALE_BASE ? p
+                                                    : i == 0 ? (p * TEXT_X_SCALE_BASE) / s
+                                                             : (p * TEXT_X_SCALE_BASE + s - 1u) / s);
     }
     for (uint32_t i = 0; i < TEXT_PROBES; i++) {
         const uint32_t x = uw_x(mark_probes[i][0] * shown_h / 108000u, s), y = mark_probes[i][1] * shown_h / 108000u;
@@ -498,7 +505,7 @@ static void ti_mark_scaled(struct text_draft *d, uint32_t shown_w, uint32_t show
 
 void ti_mark(struct text_draft *d, uint32_t shown_w, uint32_t shown_h)
 {
-    ti_mark_scaled(d, shown_w, shown_h, 16u);
+    ti_mark_scaled(d, shown_w, shown_h, TEXT_X_SCALE_BASE);
 }
 
 int ti_compose(struct text_draft *d, const struct text_view *v)

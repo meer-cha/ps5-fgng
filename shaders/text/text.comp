@@ -83,7 +83,7 @@ const uint PROBES_AT = 228u;
 const uint PICTURE_AT = 242u;
 const uint PARTS_AT = 245u;   // the settings card's text (core/text.h struct text_part_words)
 const uint PARTS = 2u;
-const uint X_SCALE_AT = 253u; // low 16: x_scale numerator over 16 (0/16 = 1:1, 21 = 21:9, 32 = 32:9); high 16: layout_w
+const uint X_SCALE_AT = 253u; // low 16: x_scale numerator over 48 (0/48 = 1:1, 63 = 21:9, 64 = 5K2K, 96 = 32:9); high 16: layout_w
 const uint PIC_SIZE = 1u;     // the picture's words: width | height << 16
 const uint PIC_COLOURS = 4u;  //   256 colours
 const uint PIC_INDEX = 260u;  //   an index a texel, a byte each
@@ -299,7 +299,7 @@ void main()
     ivec2 lp = p << shift;
     uint xs_word = text.w[X_SCALE_AT];
     uint xs_num = xs_word & 0xffffu;
-    float sx = xs_num > 16u ? float(xs_num) / 16.0 : 1.0;
+    float sx = xs_num > 48u ? float(xs_num) / 48.0 : 1.0;
     float lw = float(xs_word >> 16);
     vec4 frame = imageLoad(dst, p);
     vec3 col = frame.rgb;
