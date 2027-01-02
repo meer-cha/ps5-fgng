@@ -33,6 +33,42 @@
 #include "report.h"
 #include "send.h"
 
+#ifdef NG_DISABLE_REPORT_SEND
+
+void ng_send_init(const char *dir) { (void)dir; }
+int ng_send_queue(const char *zip, const struct ng_send_about *a) { (void)zip, (void)a; return 0; }
+int ng_send_tick(int on, int in_game, long long now_ms) { (void)on, (void)in_game, (void)now_ms; return 0; }
+void ng_send_hold(void) {}
+void ng_send_told(void) {}
+int ng_send_on(void) { return 0; }
+int ng_send_news(char *out, size_t cap) { (void)out, (void)cap; return 0; }
+
+int ng_send_status(char *out, size_t cap)
+{
+    const int n = snprintf(out, cap, "send=disabled in this fork: report.zip stays on the console\n");
+    return n < 0 ? 0 : (size_t)n < cap ? n : (int)cap - 1;
+}
+
+void ng_send_stop(void) {}
+
+enum ng_send_result ng_send_result_of(int status)
+{
+    if (status >= 200 && status < 300)
+        return NG_SENT;
+    if (status == 400 || status == 411 || status == 413 || status == 415)
+        return NG_SEND_REFUSED;
+    if (status == 500 || status == 502)
+        return NG_SEND_FAULT;
+    return NG_SEND_LATER;
+}
+
+long long ng_send_wait_ms(int fails)
+{
+    return fails < 1 ? 0 : fails > 6 ? 3600000ll : 60000ll << (fails - 1);
+}
+
+#else
+
 enum { NAME = 16, HEAD = 1536, STACK = 512 << 10 };
 
 static struct {
@@ -520,3 +556,5 @@ void ng_send_stop(void)
         usleep(50000);
     }
 }
+
+#endif /* NG_DISABLE_REPORT_SEND */

@@ -270,7 +270,7 @@ static void server_tests(void)
     EXPECT(!strcmp(file, "preset=0\nsharpen=10\n"));
     { /* Send Reports, a setting of the loader alone: shown, set Off and On in settings.txt */
         const char *const off_on[] = { "0", "1" };
-        EXPECT(ask(GET("/api/state"), 4000, &body, &n) == 200 && strstr(body, "\"report_send\":[1,0]}"));
+        EXPECT(ask(GET("/api/state"), 4000, &body, &n) == 200 && strstr(body, "\"report_send\":[0,0]}"));
         for (int i = 0; i < 2; i++) {
             char set[120], line[32], now[40];
             snprintf(set, sizeof set, "POST /api/set?k=%s&name=report_send&value=%s HTTP/1.1\r\nContent-Length: 0\r\n\r\n", key, off_on[i]);

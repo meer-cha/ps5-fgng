@@ -67,9 +67,9 @@ int main(void)
     /* the loader's own settings (NG_LOADER): lines as any other, no field of the settings that go into the game */
     {
         static const struct { const char *text; int32_t want; int skipped; } t[] = {
-            { "", 1, 0 }, { "report_send=0\n", 0, 0 }, { " report_send = 0 # no\r\nsharpen=0\n", 0, 0 }, { "#report_send=0\n", 1, 0 },
-            { "report_send=0\nreport_send=1", 1, 0 }, { "report_send=0\nreport_send=2\n", 0, 1 }, { "report_send=-1\n", 1, 1 },
-            { "report_send=\n", 1, 1 }, { "report_send=99999999999999999999\n", 1, 1 }, { "report_sen=0\nreport_send_=0\n", 1, 2 },
+            { "", 0, 0 }, { "report_send=1\n", 1, 0 }, { " report_send = 1 # yes\r\nsharpen=0\n", 1, 0 }, { "#report_send=1\n", 0, 0 },
+            { "report_send=0\nreport_send=1", 1, 0 }, { "report_send=1\nreport_send=2\n", 1, 1 }, { "report_send=-1\n", 0, 1 },
+            { "report_send=\n", 0, 1 }, { "report_send=99999999999999999999\n", 0, 1 }, { "report_sen=1\nreport_send_=1\n", 0, 2 },
         };
         EXPECT(NG_OWN_COUNT == 1 && !strcmp(ng_own_table[NG_OWN_report_send].name, "report_send"));
         for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {

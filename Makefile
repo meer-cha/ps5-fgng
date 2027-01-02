@@ -46,10 +46,22 @@ CARD_GLYPHS  := assets/card_glyphs.bin
 CARD_LICENCE := assets/card_glyphs.LICENCE.txt
 WEB_SRC    := web/index.html tools/gen_webui.py switches/switches.def
 # the reports' way to FGNG's developers (loader/send.c), and Mbed TLS for its HTTPS: the release unpacked, built here
-SEND_C      := loader/send.c loader/send_tls.c
+# Disabled by default in this fork (NG_DISABLE_REPORT_SEND=1): report.zip stays on the console and Mbed TLS is not linked.
+NG_DISABLE_REPORT_SEND ?= 1
 MBEDTLS_DIR ?= third_party/mbedtls-3.6.7
 MBEDTLS_INC := -Iloader/tls -isystem $(MBEDTLS_DIR)/include -DMBEDTLS_USER_CONFIG_FILE='"ng_mbedtls_config.h"'
 MBEDTLS_O   := $(patsubst $(MBEDTLS_DIR)/library/%.c,%.o,$(wildcard $(MBEDTLS_DIR)/library/*.c))
+ifeq ($(NG_DISABLE_REPORT_SEND),1)
+SEND_C      := loader/send.c
+SEND_DEF    := -DNG_DISABLE_REPORT_SEND
+SEND_DEPS   :=
+SEND_LIBS   :=
+else
+SEND_C      := loader/send.c loader/send_tls.c
+SEND_DEF    := $(MBEDTLS_INC)
+SEND_DEPS   := loader/tls/ca.h loader/tls/ng_mbedtls_config.h $(BUILD)/mbedtls/ps5/libmbedtls.a
+SEND_LIBS   := $(BUILD)/mbedtls/ps5/libmbedtls.a
+endif
 LIFE_C     := loader/life.c loader/blackbox.c
 LOADER_C   := loader/main.c loader/inject.c $(LIFE_C) loader/place.c loader/sensors.c loader/uiscan.c loader/text.c games/games.c games/gta6/game.c $(COMMON_C) $(PATCH_C) \
               $(GAMETAB_C) loader/extras.c $(EXTRAS_C) loader/live.c loader/budget.c $(WEB_C) $(SEND_C)
@@ -654,7 +666,7 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
                              $(BUILD)/$(1)/core/stub.bin $(BUILD)/$(1)/core/regstub.bin $(BUILD)/$(1)/core/applystub.bin \
                              $(BUILD)/$(1)/core/sizestub.bin $(BUILD)/$(1)/core/padstub.bin $(BUILD)/$(1)/core/core.img tools/bin2c.py \
                              $(PAUSE_IMAGE_C) $(BUILD)/$(1)/gen/webui_bin.c $(CARD_LICENCE) \
-                             loader/tls/ca.h loader/tls/ng_mbedtls_config.h $(BUILD)/mbedtls/ps5/libmbedtls.a
+                             $(SEND_DEPS)
 	@test -n "$$(PS5_PAYLOAD_SDK)" || { echo "set PS5_PAYLOAD_SDK (ps5-payload-dev SDK)"; exit 1; }
 	@mkdir -p $$(@D)
 	$(PY) tools/bin2c.py ng_stub_bin $(BUILD)/$(1)/core/stub.bin $$(@D)/gen/stub_bin.c
@@ -665,8 +677,8 @@ $(BUILD)/$(1)/ps5-fg-ng.elf: $(LOADER_C) $(wildcard loader/*.h common/*.h) switc
 	$(PY) tools/bin2c.py ng_core_img $(BUILD)/$(1)/core/core.img $$(@D)/gen/core_img.c
 	$(PY) tools/bin2c.py ng_card_licence $(CARD_LICENCE) $$(@D)/gen/card_licence.c
 	$$(PS5_PAYLOAD_SDK)/bin/prospero-clang $(WARN) -Os -ffunction-sections -fdata-sections -Wl,--gc-sections \
-	    $(DEF_$(1)) -DNG_SWITCH_TEXT $(MBEDTLS_INC) -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
-	    $$(@D)/gen/core_img.c $$(@D)/gen/card_licence.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c $(BUILD)/mbedtls/ps5/libmbedtls.a 2> $$@.log; rc=$$$$?; \
+	    $(DEF_$(1)) -DNG_SWITCH_TEXT $(SEND_DEF) -o $$@ $(LOADER_C) $$(@D)/gen/stub_bin.c $$(@D)/gen/regstub_bin.c $$(@D)/gen/applystub_bin.c $$(@D)/gen/sizestub_bin.c $$(@D)/gen/padstub_bin.c \
+	    $$(@D)/gen/core_img.c $$(@D)/gen/card_licence.c $(PAUSE_IMAGE_C) $$(@D)/gen/webui_bin.c $(SEND_LIBS) 2> $$@.log; rc=$$$$?; \
 	    grep -v 'no version information' $$@.log; rm -f $$@.log; exit $$$$rc
 	@test -s $$@ || { echo "BUILD FAILED: $$@"; exit 1; }
 	@echo "$$@ $$$$(stat -c %s $$@) bytes"
@@ -683,6 +695,10 @@ check-release: loader
 	    echo "check-release FAILED: the debug build's pause pictures inside the release loader (PAUSE_PICTURES)"; exit 1; fi
 	@llvm-nm $(BUILD)/debug/ps5-fg-ng.elf | grep -q ' ng_pause_sunset_' || { echo "check-release FAILED: the debug loader has no sunset pause picture, the check is blind"; exit 1; }
 	@grep -q -a 'UBUNTU FONT LICENCE Version 1.0' $(BUILD)/release/ps5-fg-ng.elf || { echo "check-release FAILED: the card glyphs' licence is not inside the release loader"; exit 1; }
+	@if [ "$(NG_DISABLE_REPORT_SEND)" = "1" ]; then \
+	    if grep -q -a -E 'fgng-logs\.ps5sx2\.workers\.dev|/v1/reports' $(BUILD)/release/ps5-fg-ng.elf $(BUILD)/debug/ps5-fg-ng.elf; then \
+	        echo "check-release FAILED: report auto-send relay found in ELF with NG_DISABLE_REPORT_SEND=1"; exit 1; fi; \
+	fi
 	@echo "check-release ok"
 
 clean:
